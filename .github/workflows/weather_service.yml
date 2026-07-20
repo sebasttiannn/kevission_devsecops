@@ -1,0 +1,96 @@
+name: CI/CD DevSecOps - weather_service
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'services/weather_service/**'
+      - '.github/workflows/weather_service.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'services/weather_service/**'
+
+jobs:
+  # --- 1. SAST: analisis estatico del codigo fuente Python ---
+  sast:
+    name: SAST (Bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Instalar Bandit
+        run: pip install bandit
+      - name: Ejecutar analisis SAST
+        run: bandit -r services/weather_service/app -f screen
+
+  # --- 2. SCA: escaneo de dependencias/librerias de terceros ---
+  sca:
+    name: SCA (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Instalar pip-audit
+        run: pip install pip-audit
+      - name: Escanear dependencias en busca de CVEs
+        run: pip-audit -r services/weather_service/requirements.txt
+
+  # --- 3. Secret Scanning: evitar que se suban credenciales al repo ---
+  secret_scanning:
+    name: Secret Scanning (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ejecutar Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # --- 4. IaC Scanning: seguridad sobre el Dockerfile del modulo ---
+  iac_scanning:
+    name: IaC Scanning (Trivy config)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Escanear Dockerfile con Trivy
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: 'config'
+          scan-ref: 'services/weather_service'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0'
+
+  # --- 5. Build & Push: solo si los 4 controles de seguridad pasaron ---
+  build_and_push:
+    name: Build y Push de imagen Docker
+    needs: [sast, sca, secret_scanning, iac_scanning]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login a Docker Hub
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build imagen weather_service
+        uses: docker/build-push-action@v5
+        with:
+          context: ./services/weather_service
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/kevission-weather_service:latest
+      - name: Escaneo final de vulnerabilidades de la imagen (Trivy)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: ${{ secrets.DOCKERHUB_USERNAME }}/kevission-weather_service:latest
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0'

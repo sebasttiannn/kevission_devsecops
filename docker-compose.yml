@@ -1,0 +1,101 @@
+version: "3.9"
+
+# Levanta las 4 EVA4 + el gateway (que hace de Frontend/orquestador, el mismo de la EVA3)
+# Todos comparten la misma base de datos MySQL (simplificación válida para el alcance de
+# este proyecto), pero cada uno corre en SU PROPIO contenedor, con SU PROPIO Dockerfile,
+# y se comunican entre sí por HTTP dentro de la red interna de Docker.
+
+services:
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-kevission_root}
+      MYSQL_DATABASE: ${DB_NAME:-kevission}
+      MYSQL_USER: ${DB_USER:-kevission}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-kevission_pass}
+    ports:
+      - "3306:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_ROOT_PASSWORD:-kevission_root}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  auth_service:
+    build: ./services/auth_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URI: mysql+pymysql://${DB_USER:-kevission}:${DB_PASSWORD:-kevission_pass}@db:3306/${DB_NAME:-kevission}
+      JWT_SECRET: ${JWT_SECRET:-clave_compartida_jwt_kevission}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "5001:5001"
+
+  wardrobe_service:
+    build: ./services/wardrobe_service
+    restart: unless-stopped
+    environment:
+      DATABASE_URI: mysql+pymysql://${DB_USER:-kevission}:${DB_PASSWORD:-kevission_pass}@db:3306/${DB_NAME:-kevission}
+      JWT_SECRET: ${JWT_SECRET:-clave_compartida_jwt_kevission}
+      AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:-}
+      AZURE_STORAGE_CONTAINER: ${AZURE_STORAGE_CONTAINER:-kevission-prendas}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "5002:5002"
+
+  weather_service:
+    build: ./services/weather_service
+    restart: unless-stopped
+    environment:
+      OPENWEATHER_KEY: ${OPENWEATHER_KEY:-tu_clave_api_aqui}
+    ports:
+      - "5003:5003"
+
+  ai_service:
+    build: ./services/ai_service
+    restart: unless-stopped
+    environment:
+      WARDROBE_SERVICE_URL: http://wardrobe_service:5002
+      WEATHER_SERVICE_URL: http://weather_service:5003
+    depends_on:
+      - wardrobe_service
+      - weather_service
+    ports:
+      - "5004:5004"
+
+  gateway:
+    build: ./kevission_app
+    restart: unless-stopped
+    environment:
+      SECRET_KEY: ${SECRET_KEY:-clave_secreta_local_kevission_123}
+      DATABASE_URI: mysql+pymysql://${DB_USER:-kevission}:${DB_PASSWORD:-kevission_pass}@db:3306/${DB_NAME:-kevission}
+      JWT_SECRET: ${JWT_SECRET:-clave_compartida_jwt_kevission}
+      AUTH_SERVICE_URL: http://auth_service:5001
+      WARDROBE_SERVICE_URL: http://wardrobe_service:5002
+      WEATHER_SERVICE_URL: http://weather_service:5003
+      AI_SERVICE_URL: http://ai_service:5004
+      STORAGE_TYPE: ${STORAGE_TYPE:-azure}
+      OPENWEATHER_KEY: ${OPENWEATHER_KEY:-tu_clave_api_aqui}
+    depends_on:
+      db:
+        condition: service_healthy
+      auth_service:
+        condition: service_started
+      wardrobe_service:
+        condition: service_started
+      weather_service:
+        condition: service_started
+      ai_service:
+        condition: service_started
+    ports:
+      - "5000:5000"
+
+volumes:
+  db_data:
