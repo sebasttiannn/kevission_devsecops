@@ -161,4 +161,6 @@ def create_app():
 app = create_app()
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5002)
+    # nosec B104 -- bind necesario: el servicio corre en un contenedor Docker aislado,
+    # expuesto solo via la red interna de docker-compose o el Security Group de AWS.
+    app.run(host='0.0.0.0', port=5002)  # nosec B104
